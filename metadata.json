@@ -1,0 +1,6 @@
+{
+  "name": "CampusFix",
+  "description": "Smart Campus Issue Reporting system with student and admin dashboards, AI-powered categorization and duplicate detection, an interactive campus map, real-time issue tracking, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

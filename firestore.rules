@@ -1,0 +1,249 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'Samueloffei2006@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['projector_av', 'electrical', 'furniture', 'plumbing', 'wifi_network', 'washroom', 'hvac_lighting', 'safety_other'];
+    }
+
+    function isValidPriority(p) {
+      return p in ['low', 'medium', 'high', 'urgent'];
+    }
+
+    function isValidStatus(s) {
+      return s in ['submitted', 'reviewed', 'notified', 'in_progress', 'resolved', 'closed'];
+    }
+
+    function isValidRole(r) {
+      return r in ['student', 'staff', 'admin'];
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string && url.size() <= 95000 && url.matches('^(data:image/(jpeg|jpg|png|webp);base64,|https://|/src/assets/images/).*$');
+    }
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'studentId', 'department', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && isValidRole(data.role)
+        && (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 40))
+        && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIssue(data, issueId) {
+      return data.keys().hasAll([
+          'id', 'ticketCode', 'title', 'description', 'category', 'priority',
+          'status', 'visibility', 'buildingId', 'buildingName', 'room',
+          'reporterUid', 'reporterName', 'upvotesCount', 'upvoterIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ticketCode', 'title', 'description', 'category', 'priority',
+          'status', 'visibility', 'buildingId', 'buildingName', 'room',
+          'reporterUid', 'reporterName', 'photoDataUrl', 'aiCategorySuggestion',
+          'aiReasoning', 'assignedToId', 'assignedToName', 'resolutionNotes',
+          'duplicateOfId', 'upvotesCount', 'upvoterIds', 'createdAt', 'updatedAt',
+          'resolvedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == issueId
+        && data.ticketCode is string && data.ticketCode.size() >= 3 && data.ticketCode.size() <= 24
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1500
+        && isValidCategory(data.category)
+        && isValidPriority(data.priority)
+        && isValidStatus(data.status)
+        && data.visibility == 'campus'
+        && isValidId(data.buildingId) && data.buildingId.size() <= 64
+        && data.buildingName is string && data.buildingName.size() >= 1 && data.buildingName.size() <= 80
+        && data.room is string && data.room.size() >= 1 && data.room.size() <= 64
+        && isValidId(data.reporterUid)
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80
+        && (!('photoDataUrl' in data) || isValidPhotoUrl(data.photoDataUrl))
+        && (!('aiCategorySuggestion' in data) || (data.aiCategorySuggestion is string && data.aiCategorySuggestion.size() <= 40))
+        && (!('aiReasoning' in data) || (data.aiReasoning is string && data.aiReasoning.size() <= 300))
+        && (!('assignedToId' in data) || (data.assignedToId is string && data.assignedToId.size() <= 64))
+        && (!('assignedToName' in data) || (data.assignedToName is string && data.assignedToName.size() <= 80))
+        && (!('resolutionNotes' in data) || (data.resolutionNotes is string && data.resolutionNotes.size() <= 800))
+        && (!('duplicateOfId' in data) || (data.duplicateOfId is string && data.duplicateOfId.size() <= 128))
+        && data.upvotesCount is number && data.upvotesCount >= 0 && data.upvotesCount <= 10000
+        && data.upvoterIds is list && data.upvoterIds.size() <= 50
+        && (data.upvoterIds.size() == 0 || data.upvoterIds[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('resolvedAt' in data) || data.resolvedAt is timestamp);
+    }
+
+    function isValidTimelineEvent(data, issueId, eventId) {
+      return data.keys().hasAll(['id', 'issueId', 'stage', 'actorUid', 'actorName', 'actorRole', 'message', 'createdAt'])
+        && data.keys().hasOnly(['id', 'issueId', 'stage', 'actorUid', 'actorName', 'actorRole', 'message', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == eventId
+        && isValidId(data.issueId)
+        && data.issueId == issueId
+        && data.stage in ['submitted', 'reviewed', 'notified', 'in_progress', 'resolved', 'closed', 'comment', 'duplicate_linked']
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && isValidRole(data.actorRole)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, notificationId) {
+      return data.keys().hasAll(['id', 'recipientUid', 'issueId', 'issueTitle', 'type', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'issueId', 'issueTitle', 'type', 'message', 'read', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == notificationId
+        && isValidId(data.recipientUid)
+        && isValidId(data.issueId)
+        && data.issueTitle is string && data.issueTitle.size() >= 1 && data.issueTitle.size() <= 120
+        && data.type in ['submitted', 'status_update', 'assigned', 'resolved', 'comment', 'duplicate']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isVerified() && (request.auth.uid == adminId || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming(), userId)
+        && request.auth.uid == userId
+        && (incoming().email == request.auth.token.email || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'student' || isAdmin());
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentId', 'department', 'photoURL', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /issues/{issueId} {
+      allow get: if isValidId(issueId) && isSignedIn() && (existing().visibility == 'campus' || existing().reporterUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.visibility == 'campus' || resource.data.reporterUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(issueId)
+        && isVerified()
+        && isValidIssue(incoming(), issueId)
+        && incoming().reporterUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().status == 'submitted' || isAdmin());
+      allow update: if isValidId(issueId)
+        && isVerified()
+        && isValidIssue(incoming(), issueId)
+        && incoming().id == existing().id
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'closed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['upvotesCount', 'upvoterIds', 'updatedAt'])
+            && (incoming().upvotesCount == existing().upvotesCount + 1 || incoming().upvotesCount == existing().upvotesCount - 1)
+          ) ||
+          (
+            existing().reporterUid == request.auth.uid
+            && existing().status == 'submitted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'room', 'photoDataUrl', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(issueId) && isAdmin();
+
+      match /timeline/{eventId} {
+        allow get: if isValidId(issueId) && isValidId(eventId) && isSignedIn()
+          && (isAdmin() || get(/databases/$(database)/documents/issues/$(issueId)).data.visibility == 'campus');
+        allow list: if isSignedIn()
+          && (isAdmin() || get(/databases/$(database)/documents/issues/$(issueId)).data.visibility == 'campus');
+        allow create: if isValidId(issueId) && isValidId(eventId)
+          && isVerified()
+          && isValidTimelineEvent(incoming(), issueId, eventId)
+          && (exists(/databases/$(database)/documents/issues/$(issueId)) || existsAfter(/databases/$(database)/documents/issues/$(issueId)))
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            isAdmin() ||
+            (incoming().actorRole == 'student' && incoming().stage in ['submitted', 'comment', 'duplicate_linked'])
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().recipientUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(notificationId)
+        && isVerified()
+        && isValidNotification(incoming(), notificationId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().recipientUid == request.auth.uid && incoming().type in ['submitted', 'duplicate'])
+        );
+      allow update: if isValidId(notificationId)
+        && isVerified()
+        && isValidNotification(incoming(), notificationId)
+        && existing().recipientUid == request.auth.uid
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notificationId) && isVerified() && (existing().recipientUid == request.auth.uid || isAdmin());
+    }
+  }
+}
