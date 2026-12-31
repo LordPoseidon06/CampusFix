@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -40,6 +45,8 @@ import {
   Clock,
   Wrench,
   Users,
+  MailCheck,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   ActiveView,
@@ -66,6 +73,7 @@ import {
 import {
   auth,
   db,
+  getFriendlyAuthError,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -164,9 +172,10 @@ function AppContent() {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [previewMode, setPreviewMode] = useState<boolean>(autoStart);
-  const [previewRole, setPreviewRole] = useState<UserRole>('student');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isRefreshingAuth, setIsRefreshingAuth] = useState(false);
 
   const [issues, setIssues] = useState<CampusIssue[]>(() => (autoStart ? loadPreviewIssues() : []));
   const [notifications, setNotifications] = useState<AppNotification[]>(() =>
@@ -203,90 +212,120 @@ function AppContent() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeView]);
 
+  // Sync user profile document cleanly once a user is authenticated & verified
+  const syncUserProfile = useCallback(async (user: FirebaseUser) => {
+    const email = normalizeEmail(user.email || 'user@campus.edu').slice(0, 120);
+    const displayName = (user.displayName || email.split('@')[0] || 'Campus User').slice(0, 80);
+
+    // Unverified Email/Password users cannot write to Firestore under isVerified() rules yet.
+    // Give them a clean local student session and show the Verify Email banner instead of crashing.
+    if (!user.emailVerified) {
+      setUserProfile({
+        uid: user.uid,
+        displayName,
+        email,
+        role: 'student',
+        photoURL: user.photoURL || undefined,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const userRef = doc(db, 'users', user.uid);
+    try {
+      const snap = await getDoc(userRef);
+      const isBootstrappedAdmin = email === ADMIN_EMAIL.toLowerCase();
+
+      let invitedRole: 'admin' | 'staff' | null = null;
+      if (!isBootstrappedAdmin && user.email) {
+        try {
+          const inviteSnap = await getDoc(doc(db, 'admin_emails', toEmailDocId(user.email)));
+          if (inviteSnap.exists()) {
+            const invData = inviteSnap.data();
+            if (
+              invData.email === email &&
+              (invData.role === 'admin' || invData.role === 'staff')
+            ) {
+              invitedRole = invData.role;
+            }
+          }
+        } catch {
+          // Non-invited user cannot read a missing invite doc — expected
+        }
+      }
+
+      const resolvedElevatedRole: UserRole | null = isBootstrappedAdmin ? 'admin' : invitedRole;
+
+      if (snap.exists()) {
+        const data = snap.data();
+        const effectiveRole: UserRole =
+          resolvedElevatedRole === 'admin' || data.role === 'admin'
+            ? 'admin'
+            : resolvedElevatedRole === 'staff'
+            ? 'staff'
+            : data.role;
+        setUserProfile({
+          uid: data.uid,
+          displayName: data.displayName,
+          email: data.email,
+          role: effectiveRole,
+          studentId: data.studentId,
+          department: data.department,
+          photoURL: data.photoURL,
+          createdAt: timestampToIso(data.createdAt),
+          updatedAt: timestampToIso(data.updatedAt),
+        });
+      } else {
+        const role: UserRole = resolvedElevatedRole === 'admin' ? 'admin' : 'student';
+        await setDoc(userRef, {
+          uid: user.uid,
+          displayName,
+          email,
+          role,
+          ...(user.photoURL ? { photoURL: user.photoURL.slice(0, 400) } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setUserProfile({
+          uid: user.uid,
+          displayName,
+          email,
+          role: resolvedElevatedRole || role,
+          photoURL: user.photoURL || undefined,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      console.error('Failed to sync user profile:', err);
+      setAuthError('Could not load your profile permissions right now. Please try refreshing.');
+      setUserProfile({
+        uid: user.uid,
+        displayName,
+        email,
+        role: 'student',
+        photoURL: user.photoURL || undefined,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }, []);
+
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
         setPreviewMode(false);
-        const userRef = doc(db, 'users', user.uid);
-        try {
-          const snap = await getDoc(userRef);
-          const isBootstrappedAdmin =
-            user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
-
-          // Also check if this verified email (any domain) was granted admin/staff access
-          let invitedRole: 'admin' | 'staff' | null = null;
-          if (!isBootstrappedAdmin && user.emailVerified && user.email) {
-            try {
-              const inviteSnap = await getDoc(doc(db, 'admin_emails', toEmailDocId(user.email)));
-              if (inviteSnap.exists()) {
-                const invData = inviteSnap.data();
-                if (invData.email === normalizeEmail(user.email) && (invData.role === 'admin' || invData.role === 'staff')) {
-                  invitedRole = invData.role;
-                }
-              }
-            } catch {
-              // No invite doc exists or access denied for non-invited email
-            }
-          }
-
-          const resolvedElevatedRole: UserRole | null = isBootstrappedAdmin
-            ? 'admin'
-            : invitedRole;
-
-          if (snap.exists()) {
-            const data = snap.data();
-            const effectiveRole: UserRole =
-              resolvedElevatedRole === 'admin' || data.role === 'admin'
-                ? 'admin'
-                : resolvedElevatedRole === 'staff'
-                ? 'staff'
-                : data.role;
-            setUserProfile({
-              uid: data.uid,
-              displayName: data.displayName,
-              email: data.email,
-              role: effectiveRole,
-              studentId: data.studentId,
-              department: data.department,
-              photoURL: data.photoURL,
-              createdAt: timestampToIso(data.createdAt),
-              updatedAt: timestampToIso(data.updatedAt),
-            });
-          } else {
-            const role: UserRole = resolvedElevatedRole === 'admin' ? 'admin' : 'student';
-            const displayName = (user.displayName || user.email?.split('@')[0] || 'Campus User').slice(0, 80);
-            const email = normalizeEmail(user.email || 'user@campus.edu').slice(0, 120);
-            await setDoc(userRef, {
-              uid: user.uid,
-              displayName,
-              email,
-              role,
-              ...(user.photoURL ? { photoURL: user.photoURL.slice(0, 400) } : {}),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            setUserProfile({
-              uid: user.uid,
-              displayName,
-              email,
-              role: resolvedElevatedRole || role,
-              photoURL: user.photoURL || undefined,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
-          }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
-        }
+        await syncUserProfile(user);
       } else {
         setUserProfile(null);
       }
       setAuthReady(true);
     });
     return unsub;
-  }, []);
+  }, [syncUserProfile]);
 
   // Persist preview data locally when in preview mode
   useEffect(() => {
@@ -433,12 +472,25 @@ function AppContent() {
 
   const currentUserId = previewMode ? 'demo-student-1' : firebaseUser?.uid || '';
   const currentUserName = previewMode
-    ? previewRole === 'admin'
-      ? 'Samuel Offei (Admin)'
-      : 'Ama Mensah'
+    ? 'Ama Mensah'
     : userProfile?.displayName || firebaseUser?.displayName || 'Campus User';
-  const currentRole: UserRole = previewMode ? previewRole : userProfile?.role || 'student';
-  const isAdmin = currentRole === 'admin';
+  const isUnverifiedEmailUser = Boolean(firebaseUser && !previewMode && !firebaseUser.emailVerified);
+  // STRICT: Admin access ONLY for verified, authorized real accounts (never in demo/preview mode)
+  const isAdmin = Boolean(
+    firebaseUser?.emailVerified && !previewMode && userProfile?.role === 'admin'
+  );
+  const currentRole: UserRole = previewMode
+    ? 'student'
+    : isAdmin
+    ? 'admin'
+    : userProfile?.role || 'student';
+
+  // Immediately redirect unauthorized users away from any admin route
+  useEffect(() => {
+    if (authReady && !isAdmin && activeView.startsWith('admin-')) {
+      setActiveView('overview');
+    }
+  }, [authReady, isAdmin, activeView]);
 
   // Admin-only real-time subscriptions for multi-domain email allowlist & user management
   useEffect(() => {
@@ -529,29 +581,110 @@ function AppContent() {
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
+    setAuthNotice(null);
     setIsSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
       setActiveView('overview');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in could not be completed.';
-      setAuthError(
-        msg.includes('popup-closed')
-          ? 'Sign-in window closed before finishing. Try again or explore the interactive demo.'
-          : msg
-      );
+      setAuthError(getFriendlyAuthError(err));
     } finally {
       setIsSigningIn(false);
     }
   };
 
-  const handleEnterPreview = (role: 'student' | 'admin') => {
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsSigningIn(true);
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      setActiveView('overview');
+    } catch (err) {
+      setAuthError(getFriendlyAuthError(err));
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleEmailSignUp = async (name: string, email: string, password: string) => {
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsSigningIn(true);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      await updateProfile(cred.user, { displayName: name.slice(0, 80) });
+      try {
+        await sendEmailVerification(cred.user);
+      } catch {
+        // Account created even if verification email delivery is temporarily throttled
+      }
+      setActiveView('overview');
+      showToast('Account created! Check your email inbox to verify your address.');
+    } catch (err) {
+      setAuthError(getFriendlyAuthError(err));
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsSigningIn(true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setAuthNotice(`Password reset link sent to ${email}. Check your inbox and spam folder.`);
+    } catch (err) {
+      setAuthError(getFriendlyAuthError(err));
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!firebaseUser) return;
+    setIsRefreshingAuth(true);
+    try {
+      await sendEmailVerification(firebaseUser);
+      showToast(`Verification email resent to ${firebaseUser.email}.`);
+    } catch (err) {
+      showToast(getFriendlyAuthError(err));
+    } finally {
+      setIsRefreshingAuth(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!firebaseUser) return;
+    setIsRefreshingAuth(true);
+    try {
+      await firebaseUser.reload();
+      await firebaseUser.getIdToken(true);
+      const refreshed = auth.currentUser;
+      if (refreshed) {
+        setFirebaseUser(refreshed);
+        await syncUserProfile(refreshed);
+        if (refreshed.emailVerified) {
+          showToast('Email verified! Full access unlocked.');
+        } else {
+          showToast('Not verified yet. Open the link in your inbox, then tap Refresh.');
+        }
+      }
+    } catch (err) {
+      showToast(getFriendlyAuthError(err));
+    } finally {
+      setIsRefreshingAuth(false);
+    }
+  };
+
+  const handleEnterStudentDemo = () => {
+    setAuthError(null);
+    setAuthNotice(null);
     setPreviewMode(true);
-    setPreviewRole(role);
     setIssues(loadPreviewIssues());
     setNotifications(loadPreviewNotifications());
-    setAdminInvites(loadPreviewAdminEmails());
-    setActiveView(role === 'admin' ? 'admin-queue' : 'overview');
+    setActiveView('overview');
     if (!autoStart && !localStorage.getItem(STORAGE_TOUR_KEY)) {
       setShowWalkthrough(true);
     }
@@ -645,6 +778,11 @@ function AppContent() {
     const eventId = generateSafeId('ev');
     const notifId = generateSafeId('notif');
     const ticketCode = generateTicketCode(issues.length);
+
+    if (isUnverifiedEmailUser) {
+      showToast('Please verify your email address first using the banner at the top.');
+      return;
+    }
 
     if (previewMode) {
       const newIssue: CampusIssue = {
@@ -758,6 +896,10 @@ function AppContent() {
   };
 
   const handleToggleUpvote = async (issueId: string) => {
+    if (isUnverifiedEmailUser) {
+      showToast('Please verify your email address first using the banner at the top.');
+      return;
+    }
     const target = issues.find((i) => i.id === issueId);
     if (!target) return;
     const already = target.upvoterIds.includes(currentUserId);
@@ -798,6 +940,10 @@ function AppContent() {
   };
 
   const handleAddComment = async (issueId: string, message: string) => {
+    if (isUnverifiedEmailUser) {
+      showToast('Please verify your email address first using the banner at the top.');
+      return;
+    }
     const eventId = generateSafeId('ev');
     const nowIso = new Date().toISOString();
     if (previewMode) {
@@ -1071,8 +1217,12 @@ function AppContent() {
     return (
       <AuthScreen
         onGoogleSignIn={handleGoogleSignIn}
-        onEnterPreview={handleEnterPreview}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailSignUp={handleEmailSignUp}
+        onPasswordReset={handlePasswordReset}
+        onEnterStudentDemo={handleEnterStudentDemo}
         authError={authError}
+        authNotice={authNotice}
         isSigningIn={isSigningIn}
       />
     );
@@ -1157,7 +1307,7 @@ function AppContent() {
           </ul>
         </div>
 
-        {(isAdmin || previewMode) && (
+        {isAdmin && (
           <div>
             <p className="px-3 mb-2 text-[11px] font-semibold text-slate-400">Admin Console</p>
             <ul className="space-y-1">
@@ -1200,38 +1350,6 @@ function AppContent() {
       </nav>
 
       <div className="p-3 border-t border-slate-800/80 space-y-2">
-        {previewMode && (
-          <div className="p-2.5 rounded-lg bg-slate-800/80 space-y-2">
-            <p className="text-[11px] font-medium text-slate-400 px-1">Preview role</p>
-            <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-900 rounded-md">
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewRole('student');
-                  if (activeView.startsWith('admin-')) setActiveView('overview');
-                }}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
-                  previewRole === 'student' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Student
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewRole('admin');
-                  setActiveView('admin-queue');
-                }}
-                className={`py-1.5 text-xs font-semibold rounded transition-colors ${
-                  previewRole === 'admin' ? 'bg-[#0D9488] text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Admin
-              </button>
-            </div>
-          </div>
-        )}
-
         <button
           type="button"
           onClick={() => {
@@ -1248,7 +1366,11 @@ function AppContent() {
           <div className="min-w-0">
             <p className="text-xs font-semibold text-white truncate">{currentUserName}</p>
             <p className="text-[11px] text-slate-400 truncate capitalize">
-              {previewMode ? `${previewRole} preview` : `${currentRole} · Cloud sync`}
+              {previewMode
+                ? 'Student demo'
+                : isUnverifiedEmailUser
+                ? 'Verify email'
+                : `${currentRole} · Cloud sync`}
             </p>
           </div>
           <button
@@ -1331,15 +1453,48 @@ function AppContent() {
           {previewMode && (
             <div className="mb-5 px-4 py-2.5 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
               <span>
-                Exploring interactive campus preview ({previewRole} view) — changes save in your browser.
+                Exploring Student Demo — changes save locally in your browser.
               </span>
               <button
                 type="button"
-                onClick={handleGoogleSignIn}
+                onClick={handleSignOut}
                 className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap"
               >
-                Sign in with Google for cloud sync
+                Sign in for cloud sync
               </button>
+            </div>
+          )}
+
+          {isUnverifiedEmailUser && (
+            <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-950">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <MailCheck className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Verify your email to submit reports</p>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    We sent a verification link to <span className="font-mono font-semibold">{firebaseUser?.email}</span>. Click it, then tap Refresh.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isRefreshingAuth}
+                  onClick={handleResendVerification}
+                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Resend Email
+                </button>
+                <button
+                  type="button"
+                  disabled={isRefreshingAuth}
+                  onClick={handleRefreshVerification}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingAuth ? 'animate-spin' : ''}`} />
+                  Refresh Status
+                </button>
+              </div>
             </div>
           )}
 
@@ -1501,17 +1656,19 @@ function AppContent() {
                         <ArrowRight className="w-4 h-4 text-[#0D9488] shrink-0" />
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setActiveView('admin-queue')}
-                        className="w-full p-3.5 rounded-lg border border-slate-200 hover:border-slate-400 hover:bg-slate-50 text-left flex items-center justify-between gap-3 transition-colors"
-                      >
-                        <div>
-                          <p className="text-sm font-bold text-slate-900">Facilities Admin Console</p>
-                          <p className="text-xs text-slate-500">Assign staff, update statuses & view charts</p>
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-slate-600 shrink-0" />
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveView('admin-queue')}
+                          className="w-full p-3.5 rounded-lg border border-slate-200 hover:border-slate-400 hover:bg-slate-50 text-left flex items-center justify-between gap-3 transition-colors"
+                        >
+                          <div>
+                            <p className="text-sm font-bold text-slate-900">Facilities Admin Console</p>
+                            <p className="text-xs text-slate-500">Assign staff, update statuses &amp; view charts</p>
+                          </div>
+                          <ArrowRight className="w-4 h-4 text-slate-600 shrink-0" />
+                        </button>
+                      )}
                     </div>
                   </section>
 
@@ -1608,7 +1765,7 @@ function AppContent() {
             />
           )}
 
-          {activeView === 'admin-queue' && (
+          {activeView === 'admin-queue' && isAdmin && (
             <div className="space-y-6">
               {analytics.urgentOpenCount > 0 && (
                 <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-sm text-rose-900">
@@ -1638,7 +1795,7 @@ function AppContent() {
             </div>
           )}
 
-          {activeView === 'admin-analytics' && (
+          {activeView === 'admin-analytics' && isAdmin && (
             <AdminAnalyticsView
               issues={issues}
               onFilterBuilding={(bId) => {
@@ -1648,7 +1805,7 @@ function AppContent() {
             />
           )}
 
-          {activeView === 'admin-access' && (
+          {activeView === 'admin-access' && isAdmin && (
             <AdminAccessView
               currentUserEmail={firebaseUser?.email || ''}
               currentUserUid={currentUserId}
@@ -1669,7 +1826,7 @@ function AppContent() {
         issue={selectedIssue}
         allIssues={issues}
         currentUserId={currentUserId}
-        currentRole={previewMode ? previewRole : isAdmin ? 'admin' : 'student'}
+        currentRole={isAdmin ? 'admin' : 'student'}
         isOpen={Boolean(selectedIssue)}
         onClose={() => setSelectedIssueId(null)}
         onToggleUpvote={handleToggleUpvote}
@@ -1682,6 +1839,7 @@ function AppContent() {
       {/* New User Walkthrough Tutorial */}
       <WalkthroughModal
         isOpen={showWalkthrough}
+        isAdmin={isAdmin}
         onClose={closeTour}
         onNavigate={handleNavClick}
       />
