@@ -337,3 +337,161 @@ export function guessCategoryHeuristic(text: string): IssueCategory {
   if (/ac |air cond|fan|cool|hot|light|bulb|lamp|vent/.test(t)) return 'hvac_lighting';
   return 'safety_other';
 }
+
+export const SLA_TARGET_HOURS: Record<IssuePriority, number> = {
+  urgent: 4,
+  high: 24,
+  medium: 72,
+  low: 120,
+};
+
+export interface IssueSlaStatus {
+  state: 'resolved_on_time' | 'resolved_late' | 'overdue' | 'due_soon' | 'on_track';
+  label: string;
+  targetHours: number;
+  elapsedHours: number;
+  remainingHours: number;
+}
+
+export function getIssueSlaStatus(issue: CampusIssue, nowMs = Date.now()): IssueSlaStatus {
+  const targetHours = SLA_TARGET_HOURS[issue.priority] || 72;
+  const startMs = new Date(issue.createdAt).getTime();
+  const safeStart = Number.isFinite(startMs) ? startMs : nowMs;
+  const isClosed = issue.status === 'resolved' || issue.status === 'closed';
+
+  if (isClosed) {
+    const endMs = new Date(issue.resolvedAt || issue.updatedAt).getTime();
+    const safeEnd = Number.isFinite(endMs) && endMs >= safeStart ? endMs : safeStart;
+    const elapsedHours = Number(((safeEnd - safeStart) / (1000 * 60 * 60)).toFixed(1));
+    const onTime = elapsedHours <= targetHours;
+    return {
+      state: onTime ? 'resolved_on_time' : 'resolved_late',
+      label: onTime ? 'Met SLA' : 'Past SLA',
+      targetHours,
+      elapsedHours,
+      remainingHours: Number((targetHours - elapsedHours).toFixed(1)),
+    };
+  }
+
+  const elapsedHours = Number((Math.max(0, nowMs - safeStart) / (1000 * 60 * 60)).toFixed(1));
+  const remainingHours = Number((targetHours - elapsedHours).toFixed(1));
+
+  if (remainingHours < 0) {
+    return {
+      state: 'overdue',
+      label: `Overdue ${Math.abs(Math.round(remainingHours))}h`,
+      targetHours,
+      elapsedHours,
+      remainingHours,
+    };
+  }
+  if (remainingHours <= targetHours * 0.25) {
+    return {
+      state: 'due_soon',
+      label: `Due in ${Math.max(1, Math.round(remainingHours))}h`,
+      targetHours,
+      elapsedHours,
+      remainingHours,
+    };
+  }
+  return {
+    state: 'on_track',
+    label: `${Math.round(remainingHours)}h left`,
+    targetHours,
+    elapsedHours,
+    remainingHours,
+  };
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function toEmailDocId(email: string): string {
+  return normalizeEmail(email).replace(/[^a-z0-9]/g, '_');
+}
+
+export function isValidEmailAddress(email: string): boolean {
+  const norm = normalizeEmail(email);
+  return norm.length >= 5 && norm.length <= 120 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(norm);
+}
+
+const PRIORITY_WEIGHT: Record<IssuePriority, number> = {
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+export type IssueSortKey = 'newest' | 'priority' | 'upvotes' | 'oldest_open';
+
+export function sortIssues(issues: CampusIssue[], sortBy: IssueSortKey): CampusIssue[] {
+  const list = [...issues];
+  if (sortBy === 'priority') {
+    return list.sort(
+      (a, b) =>
+        PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority] ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+  if (sortBy === 'upvotes') {
+    return list.sort(
+      (a, b) =>
+        b.upvotesCount - a.upvotesCount ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+  if (sortBy === 'oldest_open') {
+    return list.sort((a, b) => {
+      const aClosed = a.status === 'resolved' || a.status === 'closed' ? 1 : 0;
+      const bClosed = b.status === 'resolved' || b.status === 'closed' ? 1 : 0;
+      if (aClosed !== bClosed) return aClosed - bClosed;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+  }
+  return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+function escapeCsvCell(value: string | number | undefined | null): string {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function buildIssuesCsv(issues: CampusIssue[]): string {
+  const headers = [
+    'Ticket Code',
+    'Title',
+    'Category',
+    'Priority',
+    'Status',
+    'Building',
+    'Room / Area',
+    'Reporter',
+    'Assigned Technician',
+    'Followers',
+    'Created At',
+    'Resolved At',
+    'Resolution Notes',
+  ];
+  const rows = issues.map((i) =>
+    [
+      i.ticketCode,
+      i.title,
+      i.category,
+      i.priority,
+      i.status,
+      i.buildingName,
+      i.room,
+      i.reporterName,
+      i.assignedToName || 'Unassigned',
+      i.upvotesCount,
+      i.createdAt,
+      i.resolvedAt || '',
+      i.resolutionNotes || '',
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+  return [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
+}

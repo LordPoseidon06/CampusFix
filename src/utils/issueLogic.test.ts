@@ -7,6 +7,11 @@ import {
   getNextStatus,
   getProgressPercent,
   guessCategoryHeuristic,
+  getIssueSlaStatus,
+  isValidEmailAddress,
+  toEmailDocId,
+  sortIssues,
+  buildIssuesCsv,
 } from './issueLogic';
 import type { CampusIssue } from '../types';
 
@@ -144,4 +149,38 @@ test('lifecycle progression and category heuristic work as expected', () => {
   assert.equal(getProgressPercent('resolved'), 100);
   assert.equal(guessCategoryHeuristic('Wi-Fi signal drops in the library'), 'wifi_network');
   assert.equal(guessCategoryHeuristic('Leaking water pipe in hostel bathroom'), 'plumbing');
+});
+
+test('getIssueSlaStatus flags overdue open tickets and SLA outcomes for resolved ones', () => {
+  const now = new Date('2026-12-30T08:00:00.000Z').getTime();
+  const openHigh = getIssueSlaStatus(sampleIssues[0], now); // 48h elapsed vs 24h target
+  assert.equal(openHigh.state, 'overdue');
+  assert.equal(openHigh.targetHours, 24);
+
+  const resolvedUrgent = getIssueSlaStatus(sampleIssues[1], now); // 6h elapsed vs 4h target
+  assert.equal(resolvedUrgent.state, 'resolved_late');
+  assert.equal(resolvedUrgent.label, 'Past SLA');
+});
+
+test('email helpers accept diverse domains and generate Firestore-safe IDs', () => {
+  assert.equal(isValidEmailAddress('samueloffei2006@gmail.com'), true);
+  assert.equal(isValidEmailAddress('Officer.Mensah@ucc.edu.gh'), true);
+  assert.equal(isValidEmailAddress('student@stu.ucc.edu.gh'), true);
+  assert.equal(isValidEmailAddress('facilities@outlook.com'), true);
+  assert.equal(isValidEmailAddress('not-an-email'), false);
+  assert.equal(toEmailDocId('Officer.Mensah@UCC.edu.gh'), 'officer_mensah_ucc_edu_gh');
+});
+
+test('sortIssues and buildIssuesCsv order tickets and neutralize CSV formula cells', () => {
+  const sortedByUrgency = sortIssues(sampleIssues, 'priority');
+  assert.equal(sortedByUrgency[0].priority, 'urgent');
+
+  const csv = buildIssuesCsv([
+    {
+      ...sampleIssues[0],
+      title: '=SUM(A1:A2) Projector',
+    },
+  ]);
+  assert.ok(csv.includes('"Ticket Code"'));
+  assert.ok(csv.includes('"\'=SUM(A1:A2) Projector"'));
 });
