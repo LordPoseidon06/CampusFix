@@ -177,6 +177,16 @@ export interface AIAssistantMessage {
   draft?: AIAssistantDraft | null;
 }
 
+export interface AdminEmailInvite {
+  id: string;
+  email: string;
+  role: 'admin' | 'staff';
+  note?: string;
+  addedByUid: string;
+  addedByName: string;
+  createdAt: string;
+}
+
 export type ActiveView =
   | 'overview'
   | 'report'
@@ -184,4 +194,5 @@ export type ActiveView =
   | 'map'
   | 'admin-queue'
   | 'admin-analytics'
+  | 'admin-access'
   | 'notifications';

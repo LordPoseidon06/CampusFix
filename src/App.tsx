@@ -39,9 +39,11 @@ import {
   AlertTriangle,
   Clock,
   Wrench,
+  Users,
 } from 'lucide-react';
 import type {
   ActiveView,
+  AdminEmailInvite,
   AppNotification,
   CampusIssue,
   IssueCategory,
@@ -74,6 +76,8 @@ import {
   formatRelativeTime,
   generateSafeId,
   generateTicketCode,
+  normalizeEmail,
+  toEmailDocId,
 } from './utils/issueLogic';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
@@ -82,13 +86,38 @@ import { IssueListView } from './components/IssueListView';
 import { IssueDetailDrawer } from './components/IssueDetailDrawer';
 import { CampusMapView } from './components/CampusMapView';
 import { AdminAnalyticsView } from './components/AdminAnalyticsView';
+import { AdminAccessView } from './components/AdminAccessView';
 import { NotificationsView } from './components/NotificationsView';
 import { WalkthroughModal } from './components/WalkthroughModal';
 import { CategoryIconTile } from './components/CategoryIcon';
 
 const STORAGE_ISSUES_KEY = 'campusfix_preview_issues_v3';
 const STORAGE_NOTIFS_KEY = 'campusfix_preview_notifs_v3';
+const STORAGE_ADMIN_EMAILS_KEY = 'campusfix_preview_admin_emails_v1';
 const STORAGE_TOUR_KEY = 'campusfix_tour_completed_v1';
+
+function loadPreviewAdminEmails(): AdminEmailInvite[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_ADMIN_EMAILS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [
+    {
+      id: toEmailDocId('estates.director@ucc.edu.gh'),
+      email: 'estates.director@ucc.edu.gh',
+      role: 'admin',
+      note: 'Directorate of Physical Development & Estate Management',
+      addedByUid: 'demo-admin',
+      addedByName: 'Samuel Offei',
+      createdAt: new Date().toISOString(),
+    },
+  ];
+}
 
 function timestampToIso(val: unknown): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
@@ -143,6 +172,10 @@ function AppContent() {
   const [notifications, setNotifications] = useState<AppNotification[]>(() =>
     autoStart ? loadPreviewNotifications() : []
   );
+  const [adminInvites, setAdminInvites] = useState<AdminEmailInvite[]>(() =>
+    autoStart ? loadPreviewAdminEmails() : []
+  );
+  const [registeredUsers, setRegisteredUsers] = useState<UserProfile[]>([]);
 
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
@@ -181,13 +214,40 @@ function AppContent() {
           const snap = await getDoc(userRef);
           const isBootstrappedAdmin =
             user.emailVerified && user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+
+          // Also check if this verified email (any domain) was granted admin/staff access
+          let invitedRole: 'admin' | 'staff' | null = null;
+          if (!isBootstrappedAdmin && user.emailVerified && user.email) {
+            try {
+              const inviteSnap = await getDoc(doc(db, 'admin_emails', toEmailDocId(user.email)));
+              if (inviteSnap.exists()) {
+                const invData = inviteSnap.data();
+                if (invData.email === normalizeEmail(user.email) && (invData.role === 'admin' || invData.role === 'staff')) {
+                  invitedRole = invData.role;
+                }
+              }
+            } catch {
+              // No invite doc exists or access denied for non-invited email
+            }
+          }
+
+          const resolvedElevatedRole: UserRole | null = isBootstrappedAdmin
+            ? 'admin'
+            : invitedRole;
+
           if (snap.exists()) {
             const data = snap.data();
+            const effectiveRole: UserRole =
+              resolvedElevatedRole === 'admin' || data.role === 'admin'
+                ? 'admin'
+                : resolvedElevatedRole === 'staff'
+                ? 'staff'
+                : data.role;
             setUserProfile({
               uid: data.uid,
               displayName: data.displayName,
               email: data.email,
-              role: isBootstrappedAdmin ? 'admin' : data.role,
+              role: effectiveRole,
               studentId: data.studentId,
               department: data.department,
               photoURL: data.photoURL,
@@ -195,9 +255,9 @@ function AppContent() {
               updatedAt: timestampToIso(data.updatedAt),
             });
           } else {
-            const role: UserRole = isBootstrappedAdmin ? 'admin' : 'student';
+            const role: UserRole = resolvedElevatedRole === 'admin' ? 'admin' : 'student';
             const displayName = (user.displayName || user.email?.split('@')[0] || 'Campus User').slice(0, 80);
-            const email = (user.email || 'user@campus.edu').slice(0, 120);
+            const email = normalizeEmail(user.email || 'user@campus.edu').slice(0, 120);
             await setDoc(userRef, {
               uid: user.uid,
               displayName,
@@ -211,7 +271,7 @@ function AppContent() {
               uid: user.uid,
               displayName,
               email,
-              role,
+              role: resolvedElevatedRole || role,
               photoURL: user.photoURL || undefined,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
@@ -246,6 +306,15 @@ function AppContent() {
       // ignore
     }
   }, [previewMode, notifications]);
+
+  useEffect(() => {
+    if (!previewMode) return;
+    try {
+      localStorage.setItem(STORAGE_ADMIN_EMAILS_KEY, JSON.stringify(adminInvites));
+    } catch {
+      // ignore
+    }
+  }, [previewMode, adminInvites]);
 
   // Firestore real-time subscriptions when signed in with Google
   const activeUid = firebaseUser?.uid;
@@ -371,6 +440,70 @@ function AppContent() {
   const currentRole: UserRole = previewMode ? previewRole : userProfile?.role || 'student';
   const isAdmin = currentRole === 'admin';
 
+  // Admin-only real-time subscriptions for multi-domain email allowlist & user management
+  useEffect(() => {
+    if (!authReady || !activeUid || previewMode || !isAdmin) {
+      if (!previewMode) {
+        setAdminInvites([]);
+        setRegisteredUsers([]);
+      }
+      return;
+    }
+
+    const unsubInvites = onSnapshot(
+      query(collection(db, 'admin_emails'), limit(100)),
+      (snap) => {
+        setAdminInvites(
+          snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: data.id,
+                email: data.email,
+                role: data.role,
+                note: data.note,
+                addedByUid: data.addedByUid,
+                addedByName: data.addedByName,
+                createdAt: timestampToIso(data.createdAt),
+              } as AdminEmailInvite;
+            })
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'admin_emails')
+    );
+
+    const unsubUsers = onSnapshot(
+      query(collection(db, 'users'), limit(100)),
+      (snap) => {
+        setRegisteredUsers(
+          snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                uid: data.uid,
+                displayName: data.displayName,
+                email: data.email,
+                role: data.role,
+                studentId: data.studentId,
+                department: data.department,
+                photoURL: data.photoURL,
+                createdAt: timestampToIso(data.createdAt),
+                updatedAt: timestampToIso(data.updatedAt),
+              } as UserProfile;
+            })
+            .sort((a, b) => a.displayName.localeCompare(b.displayName))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+    );
+
+    return () => {
+      unsubInvites();
+      unsubUsers();
+    };
+  }, [authReady, activeUid, previewMode, isAdmin]);
+
   const selectedIssue = useMemo(() => {
     if (!selectedIssueId) return null;
     const found = issues.find((i) => i.id === selectedIssueId) || null;
@@ -417,9 +550,70 @@ function AppContent() {
     setPreviewRole(role);
     setIssues(loadPreviewIssues());
     setNotifications(loadPreviewNotifications());
+    setAdminInvites(loadPreviewAdminEmails());
     setActiveView(role === 'admin' ? 'admin-queue' : 'overview');
     if (!autoStart && !localStorage.getItem(STORAGE_TOUR_KEY)) {
       setShowWalkthrough(true);
+    }
+  };
+
+  const handleAddAdminEmail = async (email: string, role: 'admin' | 'staff', note: string) => {
+    const cleanEmail = normalizeEmail(email);
+    const emailKey = toEmailDocId(cleanEmail);
+    if (previewMode) {
+      const next: AdminEmailInvite = {
+        id: emailKey,
+        email: cleanEmail,
+        role,
+        ...(note ? { note } : {}),
+        addedByUid: currentUserId,
+        addedByName: currentUserName,
+        createdAt: new Date().toISOString(),
+      };
+      setAdminInvites((prev) => [next, ...prev]);
+      showToast(`Authorized ${cleanEmail} as ${role} (preview).`);
+      return;
+    }
+    try {
+      await setDoc(doc(db, 'admin_emails', emailKey), {
+        id: emailKey,
+        email: cleanEmail,
+        role,
+        ...(note ? { note: note.slice(0, 120) } : {}),
+        addedByUid: currentUserId,
+        addedByName: currentUserName.slice(0, 80),
+        createdAt: serverTimestamp(),
+      });
+      showToast(`Authorized ${cleanEmail} as ${role}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `admin_emails/${emailKey}`);
+    }
+  };
+
+  const handleRemoveAdminEmail = async (invite: AdminEmailInvite) => {
+    if (previewMode) {
+      setAdminInvites((prev) => prev.filter((item) => item.id !== invite.id));
+      showToast(`Removed ${invite.email}.`);
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'admin_emails', invite.id));
+      showToast(`Removed ${invite.email}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `admin_emails/${invite.id}`);
+    }
+  };
+
+  const handleUpdateUserRole = async (user: UserProfile, role: UserRole) => {
+    if (previewMode) return;
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        role,
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`Updated ${user.displayName} to ${role}.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
     }
   };
 
@@ -898,6 +1092,7 @@ function AppContent() {
     { key: 'notifications', label: 'Notifications', icon: Bell, badge: unreadCount || undefined, section: 'student' },
     { key: 'admin-queue', label: 'Admin Queue', icon: ShieldCheck, badge: analytics.awaitingReviewCount || undefined, section: 'admin' },
     { key: 'admin-analytics', label: 'Analytics', icon: BarChart3, section: 'admin' },
+    { key: 'admin-access', label: 'Team & Access', icon: Users, badge: adminInvites.length + 1, section: 'admin' },
   ];
 
   const handleNavClick = (view: ActiveView) => {
@@ -1450,6 +1645,20 @@ function AppContent() {
                 setAdminBuildingFilter(bId);
                 setActiveView('admin-queue');
               }}
+            />
+          )}
+
+          {activeView === 'admin-access' && (
+            <AdminAccessView
+              currentUserEmail={firebaseUser?.email || ''}
+              currentUserUid={currentUserId}
+              previewMode={previewMode}
+              adminInvites={adminInvites}
+              registeredUsers={registeredUsers}
+              issues={issues}
+              onAddAdminEmail={handleAddAdminEmail}
+              onRemoveAdminEmail={handleRemoveAdminEmail}
+              onUpdateUserRole={handleUpdateUserRole}
             />
           )}
         </main>
