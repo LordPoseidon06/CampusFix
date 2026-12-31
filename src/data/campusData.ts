@@ -8,7 +8,7 @@ import type {
   AppNotification,
 } from '../types';
 
-export const ADMIN_EMAIL = 'Samueloffei2006@gmail.com';
+export const ADMIN_EMAIL = 'samueloffei2006@gmail.com';
 
 export const CAMPUS_HERO_IMAGE = '/src/assets/images/campus_hero_quad_1798630316886.jpg';
 export const CAMPUS_MAP_IMAGE = '/src/assets/images/campus_map_aerial_1798630316613.jpg';
