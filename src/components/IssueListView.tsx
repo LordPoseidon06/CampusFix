@@ -6,6 +6,8 @@ import {
   Plus,
   UserCheck,
   Database,
+  Download,
+  ClockAlert,
 } from 'lucide-react';
 import type { CampusIssue, IssueCategory, IssuePriority, IssueStatus } from '../types';
 import {
@@ -15,7 +17,14 @@ import {
   STATUS_META,
 } from '../data/campusData';
 import { CategoryIconTile } from './CategoryIcon';
-import { formatRelativeTime, getProgressPercent } from '../utils/issueLogic';
+import {
+  buildIssuesCsv,
+  formatRelativeTime,
+  getIssueSlaStatus,
+  getProgressPercent,
+  sortIssues,
+  type IssueSortKey,
+} from '../utils/issueLogic';
 
 interface IssueListViewProps {
   title: string;
@@ -60,26 +69,44 @@ export function IssueListView({
   const [categoryFilter, setCategoryFilter] = useState<'all' | IssueCategory>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | IssuePriority>('all');
   const [buildingFilter, setBuildingFilter] = useState<string>(initialBuildingFilter || 'all');
+  const [sortBy, setSortBy] = useState<IssueSortKey>('newest');
+  const [overdueOnly, setOverdueOnly] = useState(false);
 
   const activeBuilding = initialBuildingFilter || buildingFilter;
 
+  const overdueCount = useMemo(
+    () => issues.filter((i) => getIssueSlaStatus(i).state === 'overdue').length,
+    [issues]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return issues
-      .filter((issue) => {
-        if (statusTab !== 'all' && issue.status !== statusTab) return false;
-        if (categoryFilter !== 'all' && issue.category !== categoryFilter) return false;
-        if (priorityFilter !== 'all' && issue.priority !== priorityFilter) return false;
-        if (activeBuilding !== 'all' && issue.buildingId !== activeBuilding) return false;
-        if (q) {
-          const hay =
-            `${issue.ticketCode} ${issue.title} ${issue.description} ${issue.buildingName} ${issue.room} ${issue.reporterName} ${issue.assignedToName || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [issues, search, statusTab, categoryFilter, priorityFilter, activeBuilding]);
+    const matched = issues.filter((issue) => {
+      if (statusTab !== 'all' && issue.status !== statusTab) return false;
+      if (categoryFilter !== 'all' && issue.category !== categoryFilter) return false;
+      if (priorityFilter !== 'all' && issue.priority !== priorityFilter) return false;
+      if (activeBuilding !== 'all' && issue.buildingId !== activeBuilding) return false;
+      if (overdueOnly && getIssueSlaStatus(issue).state !== 'overdue') return false;
+      if (q) {
+        const hay =
+          `${issue.ticketCode} ${issue.title} ${issue.description} ${issue.buildingName} ${issue.room} ${issue.reporterName} ${issue.assignedToName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return sortIssues(matched, sortBy);
+  }, [issues, search, statusTab, categoryFilter, priorityFilter, activeBuilding, overdueOnly, sortBy]);
+
+  const handleExportCsv = () => {
+    const csv = buildIssuesCsv(filtered);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `campusfix-reports-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const counts = useMemo(() => {
     const map: Record<string, number> = { all: issues.length };
@@ -110,6 +137,16 @@ export function IssueListView({
               Load Sample Issues
             </button>
           )}
+          {filtered.length > 0 && isAdminView && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              Export CSV
+            </button>
+          )}
           {!isAdminView && (
             <button
               type="button"
@@ -125,8 +162,8 @@ export function IssueListView({
 
       {/* Filter Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row gap-3">
-          <div className="relative flex-1">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1 min-w-0">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -144,52 +181,77 @@ export function IssueListView({
             />
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <select
-              aria-label="Filter by category"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value as 'all' | IssueCategory)}
-              className="px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-            >
-              <option value="all">All categories</option>
-              {Object.entries(CATEGORY_META).map(([key, meta]) => (
-                <option key={key} value={key}>
-                  {meta.shortLabel}
-                </option>
-              ))}
-            </select>
+          <select
+            aria-label="Sort issues"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as IssueSortKey)}
+            className="px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 shrink-0"
+          >
+            <option value="newest">Newest first</option>
+            <option value="priority">Highest urgency</option>
+            <option value="upvotes">Most followed</option>
+            <option value="oldest_open">Oldest open</option>
+          </select>
+        </div>
 
-            <select
-              aria-label="Filter by priority"
-              value={priorityFilter}
-              onChange={(e) => setPriorityFilter(e.target.value as 'all' | IssuePriority)}
-              className="px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-            >
-              <option value="all">All priorities</option>
-              {Object.entries(PRIORITY_META).map(([key, meta]) => (
-                <option key={key} value={key}>
-                  {meta.label}
-                </option>
-              ))}
-            </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as 'all' | IssueCategory)}
+            className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+          >
+            <option value="all">All categories</option>
+            {Object.entries(CATEGORY_META).map(([key, meta]) => (
+              <option key={key} value={key}>
+                {meta.shortLabel}
+              </option>
+            ))}
+          </select>
 
-            <select
-              aria-label="Filter by building"
-              value={activeBuilding}
-              onChange={(e) => {
-                setBuildingFilter(e.target.value);
-                onClearBuildingFilter?.();
-              }}
-              className="px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-            >
-              <option value="all">All buildings</option>
-              {CAMPUS_BUILDINGS.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="Filter by priority"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value as 'all' | IssuePriority)}
+            className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+          >
+            <option value="all">All priorities</option>
+            {Object.entries(PRIORITY_META).map(([key, meta]) => (
+              <option key={key} value={key}>
+                {meta.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by building"
+            value={activeBuilding}
+            onChange={(e) => {
+              setBuildingFilter(e.target.value);
+              onClearBuildingFilter?.();
+            }}
+            className="px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 max-w-[260px]"
+          >
+            <option value="all">All buildings</option>
+            {CAMPUS_BUILDINGS.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setOverdueOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              overdueOnly
+                ? 'bg-rose-600 border-rose-600 text-white'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ClockAlert className="w-3.5 h-3.5" />
+            Overdue ({overdueCount})
+          </button>
         </div>
 
         {/* Status Segmented Tabs */}
@@ -247,6 +309,7 @@ export function IssueListView({
             const catMeta = CATEGORY_META[issue.category];
             const progress = getProgressPercent(issue.status);
             const hasUpvoted = issue.upvoterIds.includes(currentUserId);
+            const sla = getIssueSlaStatus(issue);
 
             return (
               <div
@@ -273,6 +336,18 @@ export function IssueListView({
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
                         {formatRelativeTime(issue.createdAt)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={`font-semibold font-mono tabular-nums ${
+                          sla.state === 'overdue' || sla.state === 'resolved_late'
+                            ? 'text-rose-600'
+                            : sla.state === 'due_soon'
+                            ? 'text-amber-600'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {sla.label}
                       </span>
                     </div>
                     <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 group-hover:text-[#2563EB] transition-colors leading-snug truncate">

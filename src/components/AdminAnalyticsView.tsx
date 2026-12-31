@@ -11,9 +11,10 @@ import {
   Pie,
   Cell,
 } from 'recharts';
+import { Download } from 'lucide-react';
 import type { CampusIssue } from '../types';
 import { CATEGORY_META, MAINTENANCE_STAFF, STATUS_META } from '../data/campusData';
-import { computeAnalytics } from '../utils/issueLogic';
+import { buildIssuesCsv, computeAnalytics, getIssueSlaStatus } from '../utils/issueLogic';
 import { StaffAvatar } from './CategoryIcon';
 
 interface AdminAnalyticsViewProps {
@@ -66,15 +67,46 @@ export function AdminAnalyticsView({ issues, onFilterBuilding }: AdminAnalyticsV
     });
   }, [issues]);
 
+  const slaStats = useMemo(() => {
+    const overdueOpen = issues.filter((i) => getIssueSlaStatus(i).state === 'overdue').length;
+    const closed = issues.filter((i) => ['resolved', 'closed'].includes(i.status));
+    const met = closed.filter((i) => getIssueSlaStatus(i).state === 'resolved_on_time').length;
+    const onTimeRate = closed.length > 0 ? Math.round((met / closed.length) * 100) : 100;
+    return { overdueOpen, onTimeRate, closedCount: closed.length };
+  }, [issues]);
+
+  const handleExportCsv = () => {
+    const csv = buildIssuesCsv(issues);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `campusfix-analytics-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-          Campus Analytics & Insights
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Live breakdown of report volume, resolution speed, building hotspots, and technician workload.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
+            Campus Analytics &amp; Insights
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Live breakdown of report volume, SLA compliance, resolution speed, building hotspots, and technician workload.
+          </p>
+        </div>
+        {issues.length > 0 && (
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-white bg-[#0F172A] hover:bg-[#1E293B] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+        )}
       </div>
 
       {/* KPI Strip */}
@@ -109,12 +141,12 @@ export function AdminAnalyticsView({ issues, onFilterBuilding }: AdminAnalyticsV
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-semibold text-slate-500">Urgent Open</p>
-          <p className="font-mono tabular-nums text-3xl font-bold text-rose-600 mt-1.5">
-            {analytics.urgentOpenCount}
+          <p className="text-xs font-semibold text-slate-500">SLA On-Time Rate</p>
+          <p className="font-mono tabular-nums text-3xl font-bold text-[#0D9488] mt-1.5">
+            {slaStats.closedCount > 0 ? `${slaStats.onTimeRate}%` : '—'}
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            {analytics.awaitingReviewCount} awaiting review
+            {slaStats.overdueOpen} open overdue right now
           </p>
         </div>
       </div>

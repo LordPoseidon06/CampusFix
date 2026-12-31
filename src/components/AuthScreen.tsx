@@ -100,6 +100,9 @@ export function AuthScreen({
               <span aria-hidden="true">·</span>
               <span>Cloud sync enabled with Google sign-in</span>
             </div>
+            <p className="mt-3 text-xs text-slate-500 leading-relaxed max-w-lg">
+              Accepts <span className="font-medium text-slate-700">@gmail.com</span>, <span className="font-medium text-slate-700">@ucc.edu.gh</span>, <span className="font-medium text-slate-700">@stu.ucc.edu.gh</span>, and any Google-linked <span className="font-medium text-slate-700">@outlook.com</span> or <span className="font-medium text-slate-700">@yahoo.com</span> email. Authorized admins automatically unlock the Admin Console after signing in.
+            </p>
           </div>
 
           <div className="lg:col-span-6 relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 min-h-[300px] lg:min-h-[430px]">
