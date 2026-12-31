@@ -26,10 +26,26 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function hasTokenEmail() {
+      return 'email' in request.auth.token && request.auth.token.email is string;
+    }
+
+    function emailKeyFor(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isAdminEmailMatch() {
+      return hasTokenEmail()
+        && exists(/databases/$(database)/documents/admin_emails/$(emailKeyFor(request.auth.token.email)))
+        && get(/databases/$(database)/documents/admin_emails/$(emailKeyFor(request.auth.token.email))).data.email == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/admin_emails/$(emailKeyFor(request.auth.token.email))).data.role == 'admin';
+    }
+
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'Samueloffei2006@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        (hasTokenEmail() && request.auth.token.email.lower() == 'samueloffei2006@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isAdminEmailMatch()
       );
     }
 
@@ -141,9 +157,44 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAdminEmail(data, emailKey) {
+      return data.keys().hasAll(['id', 'email', 'role', 'addedByUid', 'addedByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'email', 'role', 'note', 'addedByUid', 'addedByName', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == emailKey
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.email == data.email.lower()
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && emailKey == emailKeyFor(data.email)
+        && data.role in ['admin', 'staff']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 120))
+        && isValidId(data.addedByUid)
+        && data.addedByName is string && data.addedByName.size() >= 1 && data.addedByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isVerified() && (request.auth.uid == adminId || isAdmin());
       allow list, write: if false;
+    }
+
+    match /admin_emails/{emailKey} {
+      allow get: if isValidId(emailKey) && isVerified() && (
+        isAdmin() ||
+        (hasTokenEmail() && existing().email == request.auth.token.email.lower())
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(emailKey)
+        && isAdmin()
+        && isValidAdminEmail(incoming(), emailKey)
+        && incoming().addedByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(emailKey)
+        && isAdmin()
+        && isValidAdminEmail(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(emailKey) && isAdmin() && existing().email != 'samueloffei2006@gmail.com';
     }
 
     match /users/{userId} {
@@ -153,7 +204,10 @@ service cloud.firestore {
         && isVerified()
         && isValidUser(incoming(), userId)
         && request.auth.uid == userId
-        && (incoming().email == request.auth.token.email || isAdmin())
+        && (
+          ('email' in request.auth.token && request.auth.token.email is string && incoming().email.lower() == request.auth.token.email.lower()) ||
+          isAdmin()
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (incoming().role == 'student' || isAdmin());
