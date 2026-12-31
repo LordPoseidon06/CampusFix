@@ -13,6 +13,7 @@ import type { ActiveView } from '../types';
 
 interface WalkthroughModalProps {
   isOpen: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onNavigate: (view: ActiveView) => void;
 }
@@ -67,15 +68,17 @@ const STEPS: Array<{
   },
 ];
 
-export function WalkthroughModal({ isOpen, onClose, onNavigate }: WalkthroughModalProps) {
+export function WalkthroughModal({ isOpen, isAdmin = false, onClose, onNavigate }: WalkthroughModalProps) {
   const [stepIndex, setStepIndex] = useState(0);
 
   if (!isOpen) return null;
 
-  const step = STEPS[stepIndex];
+  const visibleSteps = isAdmin ? STEPS : STEPS.filter((s) => s.targetView !== 'admin-queue');
+  const safeIndex = Math.min(stepIndex, visibleSteps.length - 1);
+  const step = visibleSteps[safeIndex];
   const Icon = step.icon;
-  const isFirst = stepIndex === 0;
-  const isLast = stepIndex === STEPS.length - 1;
+  const isFirst = safeIndex === 0;
+  const isLast = safeIndex === visibleSteps.length - 1;
 
   return (
     <div
@@ -91,14 +94,14 @@ export function WalkthroughModal({ isOpen, onClose, onNavigate }: WalkthroughMod
       >
         <div className="px-6 pt-5 pb-4 flex items-center justify-between border-b border-slate-100">
           <div className="flex items-center gap-1.5">
-            {STEPS.map((s, idx) => (
+            {visibleSteps.map((s, idx) => (
               <button
                 key={s.title}
                 type="button"
                 aria-label={`Go to tutorial step ${idx + 1}`}
                 onClick={() => setStepIndex(idx)}
                 className={`h-1.5 rounded-full transition-all ${
-                  idx === stepIndex ? 'w-7 bg-[#2563EB]' : idx < stepIndex ? 'w-3 bg-[#93C5FD]' : 'w-3 bg-slate-200'
+                  idx === safeIndex ? 'w-7 bg-[#2563EB]' : idx < safeIndex ? 'w-3 bg-[#93C5FD]' : 'w-3 bg-slate-200'
                 }`}
               />
             ))}
@@ -123,7 +126,7 @@ export function WalkthroughModal({ isOpen, onClose, onNavigate }: WalkthroughMod
           </div>
 
           <p className="text-xs font-mono tabular-nums font-semibold text-slate-500 mb-1.5">
-            Step {stepIndex + 1} of {STEPS.length}
+            Step {safeIndex + 1} of {visibleSteps.length}
           </p>
           <h2
             id="walkthrough-title"

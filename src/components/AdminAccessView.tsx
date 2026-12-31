@@ -91,7 +91,7 @@ export function AdminAccessView({
               Team &amp; Email Access
             </h1>
             <p className="text-sm text-sky-100 mt-1 max-w-2xl">
-              Manage who unlocks the Admin Console. Authorize institutional, Gmail, Outlook, Yahoo, or any Google-linked email address across UCC.
+              Manage who unlocks the Admin Console. Authorize institutional, Gmail, Outlook, Yahoo, or any verified email address across UCC.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 border border-white/20 text-xs font-semibold whitespace-nowrap">
@@ -107,7 +107,7 @@ export function AdminAccessView({
         <div className="space-y-1 text-sm text-slate-700">
           <p className="font-bold text-slate-900">How Admin &amp; Multi-Domain Sign-In Works</p>
           <p>
-            Click <span className="font-semibold">Sign in with Google</span> using an authorized address—no domain restriction is applied. Institutional accounts (<span className="font-mono text-xs">@ucc.edu.gh</span>, <span className="font-mono text-xs">@stu.ucc.edu.gh</span>), <span className="font-mono text-xs">@gmail.com</span>, and Google-linked <span className="font-mono text-xs">@outlook.com</span> / <span className="font-mono text-xs">@yahoo.com</span> emails are all accepted.
+            Sign in with <span className="font-semibold">Email &amp; Password</span> or <span className="font-semibold">Google</span> using an authorized address—no domain restriction is applied. Institutional accounts (<span className="font-mono text-xs">@ucc.edu.gh</span>, <span className="font-mono text-xs">@stu.ucc.edu.gh</span>), <span className="font-mono text-xs">@gmail.com</span>, <span className="font-mono text-xs">@outlook.com</span>, and <span className="font-mono text-xs">@yahoo.com</span> emails are all accepted once verified.
           </p>
           <p className="text-xs text-slate-600">
             Primary owner admin: <span className="font-mono font-semibold text-slate-900">{ADMIN_EMAIL}</span>
